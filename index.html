@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ball Smash — by par777</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:linear-gradient(#a1ecff,#4a90e2);transition:background .6s;color:#fff}
+  canvas{display:block}
+  #hud{position:fixed;top:0;left:0;right:0;padding:14px 18px;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none;text-shadow:0 2px 6px rgba(0,0,0,.25)}
+  #prog{display:flex;align-items:center;gap:10px;font-weight:800}
+  .lv{width:34px;height:34px;border-radius:50%;background:#fff;color:#333;display:grid;place-items:center;font-size:15px;text-shadow:none}
+  #barWrap{width:min(56vw,260px);height:12px;border-radius:8px;background:rgba(255,255,255,.35);overflow:hidden}
+  #bar{height:100%;width:0;background:#fff;border-radius:8px;transition:width .15s}
+  #score{font-size:44px;font-weight:900}
+  #pop{position:fixed;top:30%;left:0;right:0;text-align:center;font-size:34px;font-weight:900;pointer-events:none;opacity:0;text-shadow:0 3px 10px rgba(0,0,0,.35)}
+  #pop.show{animation:pop .9s ease-out}
+  @keyframes pop{0%{opacity:0;transform:scale(.5)}15%{opacity:1;transform:scale(1.15)}70%{opacity:1;transform:scale(1)}100%{opacity:0;transform:translateY(-30px)}}
+  #ov{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(0,0,0,.25);text-align:center;padding:20px}
+  #ov.hide{display:none}
+  #ov h1{font-size:clamp(48px,12vw,84px);font-weight:900;letter-spacing:2px;line-height:1;text-shadow:0 5px 0 rgba(0,0,0,.2)}
+  #ov h2{font-size:clamp(28px,7vw,44px);font-weight:900}
+  #ov .by{font-size:16px;opacity:.9;font-weight:700}
+  #ov p{font-size:17px;opacity:.95;max-width:420px;line-height:1.4}
+  #ov .tap{margin-top:10px;font-size:20px;font-weight:800;animation:blink 1.2s infinite}
+  @keyframes blink{50%{opacity:.35}}
+  #mute{position:fixed;right:12px;bottom:12px;font-size:22px;background:rgba(255,255,255,.25);border:0;border-radius:10px;padding:6px 10px;color:#fff;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="prog"><div class="lv" id="lvA">1</div><div id="barWrap"><div id="bar"></div></div><div class="lv" id="lvB">2</div></div>
+  <div id="score">0</div>
+</div>
+<div id="pop"></div>
+<div id="ov"></div>
+<button id="mute">🔊</button>
+
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- constants ----------
+const SEG = 12, SA = Math.PI * 2 / SEG;
+const PR = 2.8, POLE = 0.75, RB = 2.0, BR = 0.36, TH = 0.45, GAP = 3.6;
+const G = 34, BOUNCE = 12.5, VMAX = 28, FIRE_COMBO = 3;
+const PAL = [
+  { sky: ['#a1ecff', '#4a90e2'], plat: 0x2ec4b6, pole: 0xfdfdfd, ball: 0xffd23f },
+  { sky: ['#ffe29f', '#ff719a'], plat: 0x6a4cff, pole: 0xfff4e6, ball: 0x00e0ff },
+  { sky: ['#c3f0ca', '#2f8f6f'], plat: 0xffb703, pole: 0xffffff, ball: 0x8338ec },
+  { sky: ['#e0c3fc', '#5b5bd6'], plat: 0x00c2a8, pole: 0xf8f0ff, ball: 0xffe600 },
+  { sky: ['#3a3d5c', '#0b0c1a'], plat: 0x48cae4, pole: 0x8d99ae, ball: 0xffffff },
+];
+const $ = id => document.getElementById(id);
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 200);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556677, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.7);
+sun.position.set(4, 10, 8);
+scene.add(sun);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const tower = new THREE.Group();
+scene.add(tower);
+const segGeo = new THREE.CylinderGeometry(PR, PR, TH, 6, 1, false, 0, SA);
+const hazGeo = new THREE.CylinderGeometry(PR + 0.03, PR + 0.03, TH * 1.2, 6, 1, false, 0, SA);
+const splatGeo = new THREE.CircleGeometry(1, 14);
+const hazMat = new THREE.MeshStandardMaterial({ color: 0xff2d2d, emissive: 0x660000, roughness: 0.4 });
+const goalMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x333333, roughness: 0.3 });
+
+const ballMat = new THREE.MeshStandardMaterial({ color: 0xffd23f, roughness: 0.3 });
+const ball = new THREE.Mesh(new THREE.SphereGeometry(BR, 24, 18), ballMat);
+scene.add(ball);
+
+// ---------- audio ----------
+let actx = null, muted = localStorage.getItem('bs_mute') === '1';
+$('mute').textContent = muted ? '🔇' : '🔊';
+$('mute').addEventListener('pointerdown', e => {
+  e.stopPropagation(); muted = !muted; localStorage.setItem('bs_mute', muted ? '1' : '0');
+  $('mute').textContent = muted ? '🔇' : '🔊';
+});
+function beep(freq, dur = 0.08, type = 'sine', vol = 0.15, slide = 0) {
+  if (muted) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur);
+  } catch (_) {}
+}
+
+// ---------- seeded rng ----------
+function rng(seed) {
+  return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+
+// ---------- state ----------
+let level = +localStorage.getItem('bs_level') || 1;
+let best = +localStorage.getItem('bs_best') || 0;
+let score = 0, levelStartScore = 0;
+let state = 'menu', overDelay = 0;
+let plats = [], next = 0, fading = [], parts = [];
+let vy = 0, combo = 0, fire = false, squash = 0, camY = 0, pole = null, platMat = null;
+let pal = PAL[0];
+
+function clearTower() {
+  for (const c of [...tower.children]) { tower.remove(c); }
+  for (const p of parts) scene.remove(p.m);
+  parts = []; fading = [];
+}
+
+function buildLevel(n) {
+  clearTower();
+  pal = PAL[(n - 1) % PAL.length];
+  document.body.style.background = `linear-gradient(${pal.sky[0]},${pal.sky[1]})`;
+  ballMat.color.setHex(pal.ball); ballMat.emissive.setHex(0);
+  platMat = new THREE.MeshStandardMaterial({ color: pal.plat, roughness: 0.55 });
+  const r = rng(n * 9973 + 17);
+  const count = Math.min(10 + n * 3, 60);
+  const hazChance = Math.min(0.06 + n * 0.035, 0.42);
+  plats = [];
+  for (let i = 0; i <= count; i++) {
+    const y = -i * GAP;
+    const types = new Array(SEG).fill(0);
+    if (i === count) types.fill(3);
+    else {
+      const gapLen = n < 3 ? 3 : (n < 7 ? 2 + (r() < 0.5 ? 1 : 0) : 1 + (r() < 0.6 ? 1 : 0));
+      const gapStart = i === 0 ? 3 + Math.floor(r() * 6) : Math.floor(r() * SEG);
+      for (let k = 0; k < gapLen; k++) types[(gapStart + k) % SEG] = 1;
+      if (i > 0) {
+        let hz = 0; const maxHz = SEG - gapLen - 3;
+        for (let s = 0; s < SEG; s++)
+          if (types[s] === 0 && hz < maxHz && r() < hazChance) { types[s] = 2; hz++; }
+      }
+    }
+    const grp = new THREE.Group(); grp.position.y = y;
+    for (let s = 0; s < SEG; s++) {
+      if (types[s] === 1) continue;
+      const m = new THREE.Mesh(types[s] === 2 ? hazGeo : segGeo,
+        types[s] === 2 ? hazMat : types[s] === 3 ? goalMat : platMat);
+      m.rotation.y = s * SA;
+      grp.add(m);
+    }
+    tower.add(grp);
+    plats.push({ y, top: y + TH / 2, types, grp });
+  }
+  const bottom = -count * GAP - 1, topY = 6, h = topY - bottom;
+  pole = new THREE.Mesh(new THREE.CylinderGeometry(POLE, POLE, h, 24),
+    new THREE.MeshStandardMaterial({ color: pal.pole, roughness: 0.6 }));
+  pole.position.y = bottom + h / 2;
+  tower.add(pole);
+  tower.rotation.y = 0;
+  next = 0; vy = 0; combo = 0; fire = false; squash = 0;
+  ball.position.set(0, plats[0].top + 2.6, RB);
+  camY = ball.position.y;
+  $('lvA').textContent = n; $('lvB').textContent = n + 1;
+  updateHud();
+}
+
+function updateHud() {
+  $('score').textContent = score;
+  $('bar').style.width = (next / (plats.length - 1) * 100) + '%';
+}
+
+function popText(t, color = '#fff') {
+  const el = $('pop'); el.textContent = t; el.style.color = color;
+  el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+}
+
+function overlay(html) { const o = $('ov'); o.innerHTML = html; o.classList.toggle('hide', !html); }
+
+function showMenu() {
+  state = 'menu';
+  overlay(`<h1>BALL SMASH</h1><div class="by">by par777</div>
+    <p>Drag (or use ← → / A D) to spin the tower.<br>Drop through the gaps, avoid the <b style="color:#ff5a5a">red</b> zones.<br>
+    Fall through ${FIRE_COMBO} gaps in a row without bouncing to go <b style="color:#ffb347">FIREBALL</b> and smash anything!</p>
+    <p>Level ${level} · Best ${best}</p><div class="tap">Tap to play</div>`);
+}
+
+function start() {
+  overlay('');
+  score = levelStartScore;
+  buildLevel(level);
+  state = 'play';
+}
+
+// ---------- particles ----------
+const boxGeo = new THREE.BoxGeometry(1, 1, 1), sphGeo = new THREE.SphereGeometry(1, 10, 8);
+function spawn(pos, vel, color, life, size, geo = boxGeo, grav = G * 0.6) {
+  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true }));
+  m.position.copy(pos); m.scale.setScalar(size);
+  m.rotation.set(Math.random() * 3, Math.random() * 3, 0);
+  scene.add(m); parts.push({ m, vel, life, max: life, grav, size });
+}
+function updateParts(dt) {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i]; p.life -= dt;
+    if (p.life <= 0) { scene.remove(p.m); p.m.material.dispose(); parts.splice(i, 1); continue; }
+    p.vel.y -= p.grav * dt; p.m.position.addScaledVector(p.vel, dt);
+    p.m.rotation.x += dt * 5; p.m.rotation.z += dt * 4;
+    const k = p.life / p.max; p.m.material.opacity = k; p.m.scale.setScalar(p.size * (0.4 + 0.6 * k));
+  }
+}
+
+// ---------- gameplay ----------
+function segUnderBall() {
+  const a = ((-tower.rotation.y) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+  return Math.floor(a / SA) % SEG;
+}
+
+function addSplat(p, scale = 1) {
+  const a = -tower.rotation.y;
+  const s = new THREE.Mesh(splatGeo, new THREE.MeshBasicMaterial({ color: fire ? 0xff7a1a : pal.ball }));
+  s.rotation.x = -Math.PI / 2;
+  s.position.set(RB * Math.sin(a), TH / 2 + 0.012 + Math.random() * 0.004, RB * Math.cos(a));
+  s.scale.setScalar((0.32 + Math.random() * 0.12) * scale);
+  p.grp.add(s);
+}
+
+function fadePlat(p) {
+  p.grp.traverse(o => { if (o.material) { o.material = o.material.clone(); o.material.transparent = true; } });
+  fading.push({ grp: p.grp, t: 0 });
+}
+
+function shatter(p, color) {
+  for (let k = 0; k < 36; k++) {
+    const a = Math.random() * Math.PI * 2, r = POLE + Math.random() * (PR - POLE);
+    const pos = new THREE.Vector3(Math.sin(a) * r, p.y, Math.cos(a) * r);
+    const sp = 4 + Math.random() * 6;
+    spawn(pos, new THREE.Vector3(Math.sin(a) * sp, 2 + Math.random() * 6, Math.cos(a) * sp),
+      Math.random() < 0.3 ? 0xff7a1a : color, 0.9 + Math.random() * 0.4, 0.15 + Math.random() * 0.2);
+  }
+  tower.remove(p.grp);
+}
+
+function passPlat(p) {
+  next++; combo++;
+  score += level * combo; updateHud();
+  fadePlat(p);
+  beep(420 + combo * 70, 0.07, 'triangle', 0.1);
+  if (combo >= 2) popText('+' + level * combo, '#fff');
+  if (combo === FIRE_COMBO && !fire) { fire = true; popText('FIREBALL!', '#ffb347'); beep(200, 0.35, 'sawtooth', 0.12, 500); }
+}
+
+function smashPlat(p) {
+  next++;
+  score += level * Math.max(combo, 1) * 2; updateHud();
+  shatter(p, pal.plat);
+  popText('SMASH! +' + level * Math.max(combo, 1) * 2, '#ffb347');
+  beep(120, 0.3, 'square', 0.16, -80);
+  fire = false; combo = 0;
+  vy = Math.min(vy, -6);
+}
+
+function bounceOn(p) {
+  ball.position.y = p.top + BR;
+  vy = BOUNCE; combo = 0; squash = 1;
+  addSplat(p);
+  beep(260, 0.06, 'sine', 0.14);
+  for (let k = 0; k < 6; k++)
+    spawn(ball.position.clone().add(new THREE.Vector3(0, -BR, 0)),
+      new THREE.Vector3((Math.random() - .5) * 4, 2 + Math.random() * 3, (Math.random() - .5) * 4), pal.ball, 0.4, 0.08, sphGeo);
+}
+
+function die(p) {
+  state = 'dead'; overDelay = 0.7;
+  ball.position.y = p.top + BR; squash = 1;
+  addSplat(p, 1.6);
+  beep(160, 0.45, 'sawtooth', 0.15, -120);
+  if (score > best) { best = score; localStorage.setItem('bs_best', best); }
+  setTimeout(() => overlay(`<h2>OUCH!</h2><p>You hit a red zone.</p><p>Score ${score} · Best ${best}</p><div class="tap">Tap to retry level ${level}</div>`), 650);
+}
+
+function win(p) {
+  state = 'win'; overDelay = 0.8;
+  ball.position.y = p.top + BR; squash = 1; vy = 0;
+  addSplat(p, 1.3);
+  score += level * 10; updateHud();
+  for (let k = 0; k < 70; k++) {
+    const c = new THREE.Color().setHSL(Math.random(), 0.9, 0.6);
+    spawn(ball.position.clone(), new THREE.Vector3((Math.random() - .5) * 12, 6 + Math.random() * 10, (Math.random() - .5) * 12),
+      c, 1.4 + Math.random(), 0.12 + Math.random() * 0.12);
+  }
+  [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => beep(f, 0.18, 'triangle', 0.13), i * 110));
+  if (score > best) { best = score; localStorage.setItem('bs_best', best); }
+  const done = level; level++; levelStartScore = score;
+  localStorage.setItem('bs_level', level);
+  setTimeout(() => overlay(`<h2>LEVEL ${done} CLEARED!</h2><p>Score ${score} · Best ${best}</p><div class="tap">Tap for level ${level}</div>`), 750);
+}
+
+function stepPlay(dt) {
+  tower.rotation.y += keyDir * dt * 3.4;
+  const prevBottom = ball.position.y - BR;
+  vy = Math.max(vy - G * dt, -VMAX);
+  ball.position.y += vy * dt;
+  const p = plats[next];
+  if (p && prevBottom >= p.top && ball.position.y - BR < p.top) {
+    const t = p.types[segUnderBall()];
+    if (t === 3) win(p);
+    else if (t === 1) passPlat(p);
+    else if (fire) smashPlat(p);
+    else if (t === 2) die(p);
+    else bounceOn(p);
+  }
+  if (fire && state === 'play') {
+    for (let k = 0; k < 2; k++)
+      spawn(ball.position.clone().add(new THREE.Vector3((Math.random() - .5) * .2, (Math.random() - .5) * .2, (Math.random() - .5) * .2)),
+        new THREE.Vector3((Math.random() - .5) * .8, 1.5 + Math.random(), (Math.random() - .5) * .8),
+        Math.random() < 0.5 ? 0xff7a1a : 0xffd23f, 0.35, BR * 0.8, sphGeo, 0);
+  }
+}
+
+// ---------- input ----------
+let keyDir = 0, dragging = false, lastX = 0;
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if ((e.code === 'Space' || e.code === 'Enter') && state !== 'play') tapAction();
+  updKeys();
+});
+addEventListener('keyup', e => { keys[e.code] = false; updKeys(); });
+function updKeys() {
+  keyDir = (keys.ArrowLeft || keys.KeyA ? -1 : 0) + (keys.ArrowRight || keys.KeyD ? 1 : 0);
+}
+function tapAction() {
+  if (state === 'menu') start();
+  else if ((state === 'dead' || state === 'win') && overDelay <= 0) start();
+}
+addEventListener('pointerdown', e => {
+  if (state !== 'play') { tapAction(); return; }
+  dragging = true; lastX = e.clientX;
+});
+addEventListener('pointermove', e => {
+  if (!dragging || state !== 'play') return;
+  tower.rotation.y += (e.clientX - lastX) / Math.min(innerWidth, 700) * 6.5;
+  lastX = e.clientX;
+});
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointercancel', () => dragging = false);
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+let menuSpin = 0;
+function frame() {
+  const dt = Math.min(clock.getDelta(), 1 / 30);
+  if (overDelay > 0) overDelay -= dt;
+  if (state === 'play') stepPlay(dt);
+  else if (state === 'menu') {
+    menuSpin += dt; tower.rotation.y = Math.sin(menuSpin * 0.6) * 0.8;
+    vy = Math.max(vy - G * dt, -VMAX); ball.position.y += vy * dt;
+    if (ball.position.y - BR < plats[0].top) { ball.position.y = plats[0].top + BR; vy = BOUNCE; squash = 1; }
+  }
+  // fading passed platforms
+  for (let i = fading.length - 1; i >= 0; i--) {
+    const f = fading[i]; f.t += dt;
+    const k = f.t / 0.35;
+    f.grp.scale.setScalar(1 + k * 0.9);
+    f.grp.traverse(o => { if (o.material) o.material.opacity = Math.max(0, 1 - k); });
+    if (k >= 1) { tower.remove(f.grp); fading.splice(i, 1); }
+  }
+  updateParts(dt);
+  // ball look
+  squash = Math.max(0, squash - dt * 6);
+  const sq = Math.sin(squash * Math.PI) * 0.35;
+  ball.scale.set(1 + sq * 0.6, 1 - sq, 1 + sq * 0.6);
+  if (fire) { ballMat.color.setHex(0xff8c1a); ballMat.emissive.setHex(0xff4400); }
+  else { ballMat.color.setHex(pal.ball); ballMat.emissive.setHex(0); }
+  hazMat.emissive.setRGB(0.25 + Math.sin(performance.now() / 180) * 0.15, 0, 0);
+  // camera follows downward only
+  if (ball.position.y < camY) camY = ball.position.y;
+  const dist = camera.aspect < 0.8 ? 12.5 : 9.5;
+  const targetY = camY + 3.6;
+  camera.position.set(0, camera.position.y + (targetY - camera.position.y) * Math.min(1, dt * 8), dist);
+  camera.lookAt(0, camera.position.y - 4.6, 0);
+  sun.position.set(4, camera.position.y + 8, 8); sun.target.position.set(0, camera.position.y - 4, 0); sun.target.updateMatrixWorld();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+buildLevel(level);
+camera.position.set(0, camY + 3.6, 9.5);
+showMenu();
+frame();
+</script>
+</body>
+</html>
